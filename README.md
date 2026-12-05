@@ -79,9 +79,13 @@ CoinGecko API is the sole data backbone of `[zerø]`:
 
 ## Risk Model
 
-A drop of d% reaches d · lev / 100 of leveraged longs, assumed to be 35% of open interest. Selling Q moves price by the square-root impact law, σ · √(Q / 24h perp volume). The cascade is solved exactly in `0.c` (a quadratic in √d): no loops, no round limit. `RISK` (0–100) = basis (max 25) + funding (max 25) + cascade (max 50). An asset with no perpetual on CoinGecko shows `no perpetual` instead of a risk score.
+A drop of d% reaches d · lev / 100 of leveraged longs, assumed to be 35% of open interest. Selling Q moves price by the square-root impact law, σ · √(Q / 24h perp volume). 
 
-The `core ns/op` in the header is measured once at startup: the median of 9 runs with inputs that change on every call, compiled without `-ffast-math`.
+The cascade is solved exactly in `0.c` (a quadratic in √d) without loops or round limit. `RISK` (0–100) = basis (max 25) + funding (max 25) + cascade (max 50). 
+
+An asset with no perpetual on CoinGecko shows `no perpetual`.
+
+The `core ns/op` in the header is measured once at startup: the median of 9 runs with inputs that change on every call.
 
 ## How Solana is Used
 
