@@ -68,14 +68,19 @@ python3 0.py --json --once
 CoinGecko API is the sole data backbone of `[zerø]`:
 
 * **Real-Time WebSocket (`wss://stream.coingecko.com/v1`):** Subscribes to `CGSimplePrice` (`C1`) using the Analyst/Pro API key, recalculating liquidation cascades in C on every incoming tick (`pro · ws-live`).
+
 * **Derivatives & Spot REST (`/derivatives`, `/simple/price`):** Fetches live perpetuals mark prices, funding rates, open interest, and 24h volume to compute annualized funding and spot-perp basis.
+
 * **Dynamic Asset Resolution (`/coins/{id}`):** Automatically resolves ticker symbols and Solana token contract addresses (`platforms.solana`) with zero hardcoded mints.
+
 * **Graceful Fallback:** If `API_KEY` is left empty in `dev/conf.py`, `[zerø]` falls back to the public REST API (`public · rest`) out of the box.
 
 ## How Solana is Used
 
 * **On-Chain Solana Liquidity (`/onchain/networks/solana/...`):** Queries live Solana DEX pool reserves (`reserve_in_usd`) for each tracked asset via CoinGecko's on-chain Solana endpoints.
+
 * **Cascade Depth Modeling:** Combines live Solana DEX TVL with open interest and leverage inside `0.c` to simulate multi-round liquidation cascades and price impact under configurable spot shocks.
+
 * **Per-Asset Time-Series Logging:** Streams flat `.jsonl` risk records into `data/coins/<COIN>.jsonl` for downstream quantitative backtesting.
 
 ---
