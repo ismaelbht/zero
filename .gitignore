@@ -1,0 +1,15 @@
+# Compiled binaries & Python cache
+dev/*.dylib
+dev/*.so
+__pycache__/
+dev/__pycache__/
+
+# Local data logs & metadata cache
+data/
+dev/.meta.json
+*.jsonl
+*.jsonl.gz
+
+# Environment & macOS files
+.env
+.DS_Store

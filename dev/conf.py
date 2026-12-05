@@ -1,0 +1,35 @@
+
+# --- API Key ---
+# Leave empty or unset to run on the free public API (REST fallback).
+# Set CG_API_KEY in your environment for Analyst REST (500 RPM) + real-time WebSocket.
+API_KEY = ""
+
+# --- Tracked Assets (CoinGecko IDs) ---
+# Add any CoinGecko ID here; symbol and Solana contract are resolved automatically.
+COINS = [
+    "solana",
+    "bitcoin",
+    "ethereum",
+]
+
+# --- Risk Defaults ---
+DEFAULT_SHOCK = 3.0
+DEFAULT_LEV   = 8.0
+
+# --- Endpoints ---
+CG_PRO_REST  = "https://pro-api.coingecko.com/api/v3"
+CG_PUB_REST  = "https://api.coingecko.com/api/v3"
+GT_PUB_REST  = "https://api.geckoterminal.com/api/v2"
+CG_PRO_WS    = "wss://stream.coingecko.com/v1"
+
+ENDPOINTS = {
+    "price":  "{base}/simple/price?ids={ids}&vs_currencies=usd&include_24hr_vol=true",
+    "derivs": "{base}/derivatives",
+    "meta":   "{base}/coins/{id}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false",
+    "pools":  "{onchain}/networks/solana/tokens/{mint}/pools?page=1",
+    "search": "{onchain}/search/pools?query={query}&network=solana&page=1",
+}
+
+# --- Local Storage ---
+LOG_DIR    = "data/coins"
+META_CACHE = "dev/.meta.json"
