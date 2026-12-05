@@ -3,7 +3,7 @@
 # Leave empty or unset to run on the free public API (REST fallback).
 # Or set CG_API_KEY in your environment or in a .env file (see .env.example).
 # A key enables Analyst REST (500 RPM) + real-time WebSocket.
-API_KEY = "CG-Gb9FBtDvtK2kwsJAryVUnczL"
+API_KEY = ""
 
 # --- Tracked Assets (CoinGecko IDs) ---
 # Add any CoinGecko ID here; symbol and Solana contract are resolved automatically.
