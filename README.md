@@ -23,7 +23,7 @@ Requires `python3` and `gcc` (or `clang`).
 
 ```bash
 git clone [https://github.com/](https://github.com/)<YOUR_USER>/zero.git
-cd -zero-Real-time-Solana-Perpetuals-Risk-Engine-
+cd zero
 
 # Run immediately on the free public API (REST fallback, zero dependencies)
 python3 0.py
