@@ -24,19 +24,24 @@ CG_PRO_WS    = "wss://stream.coingecko.com/v1"
 
 ENDPOINTS = {
     "price":  "{base}/simple/price?ids={ids}&vs_currencies=usd",
-    "derivs": "{base}/derivatives",
+    "derivs": "{base}/derivatives?coin_ids={ids}&contract_type=perpetual&order=open_interest_desc&per_page=250",
     "meta":   "{base}/coins/{id}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false",
-    "pools":  "{onchain}/networks/solana/tokens/{mint}/pools?page=1",
+    "tickers": "{base}/coins/{id}/tickers?depth=true&order=volume_desc&page={page}",
     "chart":  "{base}/coins/{id}/market_chart?vs_currency=usd&days=30&interval=daily",
 }
 
 # --- Venues & Solana ---
 # Venues that pay funding every hour (the rest pay every 8 h).
 HOURLY = ("hyperliquid", "dydx", "drift", "jupiter", "aevo", "vertex", "paradex", "bluefin")
-# Solana perp venues: preferred when they list the asset.
-SOLANA_VENUES = ("drift", "jupiter")
-# Native SOL has no Solana platform entry; its pools trade wrapped SOL.
+# A perp that has not traded for this many seconds is treated as paused and skipped.
+MAX_AGE = 3600
+# Native SOL has no Solana platform entry; its pools trade wrapped SOL, listed as its own coin.
 WSOL = "So11111111111111111111111111111111111111112"
+TICKERS_ID = {"solana": "wrapped-solana"}
+
+# Solana DEX depth: tickers pages read per coin (100 tickers each), refreshed every DEPTH_TTL s.
+DEPTH_PAGES = 5
+DEPTH_TTL = 300
 
 # --- Local Storage ---
 LOG_DIR    = "data/coins"

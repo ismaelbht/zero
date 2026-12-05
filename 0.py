@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 sys.dont_write_bytecode = True
@@ -64,8 +65,15 @@ def http_get(url):
     if conf.API_KEY and url.startswith(conf.CG_PRO_REST):
         headers["x-cg-pro-api-key"] = conf.API_KEY
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        return json.loads(resp.read().decode())
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                return json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 3:
+                raise
+            # rate limited: wait as CoinGecko asks (Retry-After), else back off 5, 10, 20 s
+            time.sleep(min(int(e.headers.get("Retry-After") or 0) or 5 * 2 ** attempt, 60))
 
 
 def volatility(cid):
@@ -107,53 +115,84 @@ def resolve_meta(coin_ids):
     return {cid: meta[cid] for cid in coin_ids}
 
 
+_depth = {}
+
+
+def solana_depth(cid, mint):
+    """Measured Solana DEX depth for a token, from CoinGecko tickers: the USD it takes to move the
+    price down 2%, summed over every Solana pool where the token is the base (pools arbitrage to
+    one price), plus their 24h volume. Stale or anomalous tickers are skipped. Cached 5 minutes."""
+    hit = _depth.get(cid)
+    if hit and time.time() - hit[0] < conf.DEPTH_TTL:
+        return hit[1]
+    base, _ = api_bases()
+    down = vol = 0.0
+    try:
+        pages = conf.DEPTH_PAGES if conf.API_KEY else 1  # keyless API: ~5-15 calls/min, keep it light
+        for page in range(1, pages + 1):
+            tk = http_get(conf.ENDPOINTS["tickers"].format(
+                base=base, id=conf.TICKERS_ID.get(cid, cid), page=page)).get("tickers", [])
+            for t in tk:
+                if (t.get("base") or "").upper() != mint.upper() or t.get("is_stale") or t.get("is_anomaly"):
+                    continue
+                down += num(t.get("cost_to_move_down_usd"))
+                vol += num((t.get("converted_volume") or {}).get("usd"))
+            if len(tk) < 100:
+                break
+        out = (down, vol) if vol else (None, None)
+    except Exception:
+        out = hit[1] if hit else (None, None)
+    _depth[cid] = (time.time(), out)
+    return out
+
+
 def fetch_market_state(coin_ids):
     base, onchain = api_bases()
     meta = resolve_meta(coin_ids)
-    syms = {m["sym"] for m in meta.values()}
+    by_sym = {m["sym"]: cid for cid, m in meta.items()}
 
     spot_data = http_get(conf.ENDPOINTS["price"].format(base=base, ids=",".join(coin_ids)))
-    derivs = http_get(conf.ENDPOINTS["derivs"].format(base=base))
+    # Only our coins' perpetuals, largest open interest first (the endpoint pages 100 rows by default)
+    derivs = http_get(conf.ENDPOINTS["derivs"].format(base=base, ids=",".join(coin_ids)))
 
-    # Per ticker: a Solana venue if one lists it, otherwise the largest open interest.
-    # Price, index, funding, OI and volume all come from that one row.
+    # Per coin: the live perpetual with the largest open interest. A market that has not traded
+    # in the last hour, or has no volume, is skipped: a paused venue keeps publishing frozen numbers.
+    # The row's `price` is not taken at the same moment as its `index`; CoinGecko's own `basis`
+    # field is (index - last) / last in %, so the perp's last price is index / (1 + basis/100).
+    now = time.time()
     perps = {}
     for d in derivs:
-        idx = (d.get("index_id") or "").upper()
-        if idx not in syms or d.get("contract_type") != "perpetual" or num(d.get("index")) <= 0:
+        idx = d.get("coin_id") if d.get("coin_id") in meta else by_sym.get((d.get("index_id") or "").upper())
+        if not idx or d.get("contract_type") != "perpetual" or num(d.get("index")) <= 0 or d.get("basis") is None:
             continue
-        mkt = (d.get("market") or "").lower()
-        rank = (any(v in mkt for v in conf.SOLANA_VENUES), num(d.get("open_interest")))
+        if num(d.get("volume_24h")) <= 0 or now - num(d.get("last_traded_at")) > conf.MAX_AGE:
+            continue
+        rank = num(d.get("open_interest"))
         if idx not in perps or rank > perps[idx][0]:
             perps[idx] = (rank, d)
 
     state = {}
     for cid, info in meta.items():
         sym, mint = info["sym"], info["mint"]
-        p = perps.get(sym, (None, None))[1]
+        p = perps.get(cid, (None, None))[1]
 
-        tvl = None
-        if mint:
-            try:
-                pools = http_get(conf.ENDPOINTS["pools"].format(onchain=onchain, mint=mint)).get("data", [])
-                # a pool's reserve counts both sides; the token's own share is half
-                tvl = sum(num(x.get("attributes", {}).get("reserve_in_usd")) for x in pools[:10]) / 2
-            except Exception:
-                tvl = None
+        depth, dexvol = solana_depth(cid, mint) if mint else (None, None)
 
         mkt = (p or {}).get("market") or ""
         state[cid] = {
             "mkt": f"{sym}-PERP",
             "venue": mkt.split()[0][:8] if p else "—",
             "spot": num(spot_data.get(cid, {}).get("usd")) or None,
-            "perp": num(p.get("price")) if p else None,
+            "perp": num(p.get("index")) / (1 + num(p.get("basis")) / 100) if p else None,
             "index": num(p.get("index")) if p else 0.0,
             "rate": num(p.get("funding_rate")) / 100.0 if p else 0.0,
             "hours": 1.0 if any(h in mkt.lower() for h in conf.HOURLY) else 8.0,
             "oi": num(p.get("open_interest")) if p else 0.0,
             "vol": num(p.get("volume_24h")) if p else 0.0,
             "sigma": info.get("sigma", 0.0),
-            "tvl": tvl,
+            "depth": depth,
+            "dexvol": dexvol,
+            "age": now - num(p.get("last_traded_at")) if p else None,
         }
 
     return state
@@ -168,9 +207,23 @@ def num(x):
         return 0.0
 
 
+def sig(v, n=6):
+    """Round to n significant digits: keeps BONK at 0.00000177 instead of 0.0."""
+    return float(f"{v:.{n}g}")
+
+
+def fmt_price(v):
+    """Two decimals from $1 up; below that, three significant digits (0.190, 0.00000177)."""
+    if v >= 1:
+        return f"{v:,.2f}"
+    return f"{v:.{max(2, 2 - math.floor(math.log10(v)))}f}" if v > 0 else "0"
+
+
 def fmt_usd(val):
     if val is None:
         return "—"
+    if val < 1e3:
+        return f"${val:.0f}"
     if val >= 1e9:
         return f"${val / 1e9:.1f}B"
     if val >= 1e6:
@@ -189,12 +242,14 @@ def render(lib, state, mode, shock, lev, as_json, inplace, log_dir, only_cid=Non
             lib.eval(m["index"], m["perp"], m["rate"], m["hours"], m["oi"], m["vol"],
                      m["sigma"], lev, shock, ctypes.byref(r))
         else:
-            r = None  # no perpetual (or no volume) on CoinGecko: no risk shown rather than an invented one
+            r = None  # no live perpetual on CoinGecko: no risk shown rather than an invented one
         rows[m["mkt"]] = {
             "venue": m["venue"],
-            "spot": round(m["spot"], 2) if m["spot"] else None,
-            "perp": round(m["perp"], 2) if m["perp"] is not None else None,
-            "sol_dex_tvl": round(m["tvl"]) if m["tvl"] is not None else None,
+            "spot": sig(m["spot"]) if m["spot"] else None,
+            "perp": sig(m["perp"]) if m["perp"] is not None else None,
+            "sol_dex_vol": round(m["dexvol"]) if m["dexvol"] else None,          # 24h volume on Solana DEXes
+            "sol_depth_2pct": round(m["depth"]) if m["depth"] is not None else None,  # USD to move it down 2% there
+            "data_age_s": round(m["age"]) if m["age"] is not None else None,
         }
         if r is None:
             continue
@@ -229,31 +284,35 @@ def render(lib, state, mode, shock, lev, as_json, inplace, log_dir, only_cid=Non
     rst = "\033[0m" if tty else ""
     clr = "\033[K" if inplace and tty else ""
     utc = time.strftime("%H:%M:%S UTC", time.gmtime(ts))
+    ages = [m["age"] for m in state.values() if m["age"] is not None]
+    lag = f" · perps {max(ages) / 60:.0f}m old" if ages else ""  # CoinGecko's derivatives trail the venues by minutes
 
-    hdr = f"{'MKT':<9}  {'VENUE':<8}  {'SPOT':>10}  {'PERP':>10}  {'SOL DEX':>8}  {'BASIS':>9}  {'FUND/YR':>8}  {'CASCADE':>8}  {'RISK':>5}"
+    perp_hdr = f"PERP {max(ages) / 60:.0f}m" if ages else "PERP"  # its age, so it is never read as live
+    hdr = f"{'MKT':<9}  {'VENUE':<8}  {'SPOT':>10}  {perp_hdr:>10}  {'SOL VOL':>8}  {'SOL -2%':>8}  {'BASIS':>9}  {'FUND/YR':>8}  {'CASCADE':>8}  {'RISK':>5}"
     lines = [
         clr,
-        f"[zerø] {mode} · {utc} · shock {shock:.1f}% · lev {lev:.1f}x · core {ns:.0f} ns/op{clr}",
+        f"[zerø] {mode} · {utc}{lag} · shock {shock:.1f}% · lev {lev:.1f}x · core {ns:.0f} ns/op{clr}",
         clr,
         f"{dim}{hdr}{rst}{clr}",
         f"{dim}{'─' * len(hdr)}{rst}{clr}",
     ]
 
     for sym, m in rows.items():
-        spot = f"{m['spot']:,.2f}" if m["spot"] else "—"
+        spot = fmt_price(m["spot"]) if m["spot"] else "—"
         left = f"{sym:<9}  {m['venue']:<8}  {spot:>10}  "
         if "score" not in m:
-            lines.append(left + f"{'—':>10}  {fmt_usd(m['sol_dex_tvl']):>8}  {dim}no perpetual on CoinGecko{rst}{clr}")
+            left = f"{sym.split('-')[0]:<9}" + left[9:]  # no perpetual: just the token
+            lines.append(left + f"{'—':>10}  {fmt_usd(m['sol_dex_vol']):>8}  {fmt_usd(m['sol_depth_2pct']):>8}  {dim}no live perpetual on CoinGecko{rst}{clr}")
             continue
         sc = m["score"]
         col = ("\033[31m" if sc >= 70 else "\033[33m" if sc >= 40 else "\033[32m") if tty else ""
         lines.append(
-            left + f"{m['perp']:>10,.2f}  "
-            f"{fmt_usd(m['sol_dex_tvl']):>8}  {m['basis_bps']:>7.1f}bp  "
+            left + f"{fmt_price(m['perp']):>10}  "
+            f"{fmt_usd(m['sol_dex_vol']):>8}  {fmt_usd(m['sol_depth_2pct']):>8}  {m['basis_bps']:>7.1f}bp  "
             f"{m['funding_yr']:>7.1f}%  {-m['drop_pct']:>7.2f}%  {col}{sc:>5.1f}{rst}{clr}"
         )
 
-    foot = "data: CoinGecko API (spot, derivatives, solana on-chain pools)"
+    foot = "Data provided by CoinGecko · coingecko.com (spot, derivatives, Solana DEX tickers)"
     if log_dir:
         foot += f" · log: {log_dir}/*.jsonl"
     lines += [clr, f"{dim}{foot}{rst}{clr}", clr]
@@ -269,7 +328,14 @@ def render(lib, state, mode, shock, lev, as_json, inplace, log_dir, only_cid=Non
 async def run_ws(lib, coin_ids, shock, lev, as_json, inplace, log_dir):
     import websockets
 
-    state = fetch_market_state(coin_ids)
+    while True:
+        try:
+            state = await asyncio.to_thread(fetch_market_state, coin_ids)
+            break
+        except Exception as e:  # network or rate limit: say so and retry
+            sys.stdout.write(("\033[H" if inplace else "") + f"[zerø] CoinGecko unavailable ({e}). Retrying in 30 s.\033[K\n")
+            sys.stdout.flush()
+            await asyncio.sleep(30)
     render(lib, state, "pro · ws-live", shock, lev, as_json, inplace, log_dir)
     last_rest = time.time()
 
@@ -290,7 +356,7 @@ async def run_ws(lib, coin_ids, shock, lev, as_json, inplace, log_dir):
                             "data": json.dumps({"coin_id": coin_ids, "vs_currencies": ["usd"], "action": "set_tokens"}),
                         }))
                         continue
-                    tick = msg.get("message", msg)  # prices arrive wrapped in "message"
+                    tick = msg  # prices arrive at the top level: {"c": "C1", "i": coin_id, "p": price, ...}
                     if isinstance(tick, dict) and tick.get("c") == "C1" and tick.get("i") in state and tick.get("p"):
                         cid = tick["i"]
                         state[cid]["spot"] = float(tick["p"])
@@ -307,7 +373,16 @@ def run_rest(lib, coin_ids, shock, lev, as_json, inplace, log_dir, once):
     mode = "pro · rest" if conf.API_KEY else "public · rest"
 
     while True:
-        state = fetch_market_state(coin_ids)
+        try:
+            state = fetch_market_state(coin_ids)
+        except Exception as e:  # network or rate limit: say so, never crash with a traceback
+            msg = f"[zerø] CoinGecko unavailable ({e}). " + ("Retrying in 30 s." if not once else "")
+            if once:
+                sys.exit(msg + ("" if conf.API_KEY else "Keyless API limit hit: wait a minute or set API_KEY in dev/conf.py."))
+            sys.stdout.write(("\033[H" if inplace else "") + msg + "\033[K\n")
+            sys.stdout.flush()
+            time.sleep(30)
+            continue
         render(lib, state, mode, shock, lev, as_json, inplace, log_dir)
         if once:
             break
