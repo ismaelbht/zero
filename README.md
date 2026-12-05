@@ -2,6 +2,8 @@
 
 Real-time liquidation cascade & perpetuals risk engine for crypto and Solana tokens, powered by a native C core and **CoinGecko API**.
 
+*A terminal tool on purpose: no dashboard, just the numbers.*
+
 **Demo video:** https://youtu.be/YN0xMzKVDpA
 
 ![zerø live](dev/screenshots/pro.gif)
