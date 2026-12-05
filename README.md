@@ -1,7 +1,7 @@
 
 # [zerø]
 
-Real-time liquidation cascade & perpetuals risk engine for Solana, powered by a native C core (~28–45 ns/op) and **CoinGecko API**.
+Real-time liquidation cascade & perpetuals risk engine for Solana, powered by a native C core (~15 ns/op) and **CoinGecko API**.
 
 ![zerø live](dev/screenshots/live.png)
 
@@ -67,19 +67,27 @@ python3 0.py --json --once
 
 CoinGecko API is the sole data backbone of `[zerø]`:
 
-* **Real-Time WebSocket (`wss://stream.coingecko.com/v1`):** Subscribes to `CGSimplePrice` (`C1`) using the Analyst/Pro API key, recalculating liquidation cascades in C on every incoming tick (`pro · ws-live`).
+* **Real-Time WebSocket (`wss://stream.coingecko.com/v1`):** Subscribes to `CGSimplePrice` (`C1`) using the Analyst/Pro API key and updates spot on every incoming tick (`pro · ws-live`). Risk is re-evaluated in C on each tick; its perp inputs refresh every 30 s, when CoinGecko refreshes `/derivatives`.
 
-* **Derivatives & Spot REST (`/derivatives`, `/simple/price`):** Fetches live perpetuals mark prices, funding rates, open interest, and 24h volume to compute annualized funding and spot-perp basis.
+* **Derivatives & Spot REST (`/derivatives`, `/simple/price`):** For each asset, one perpetual (a Solana venue such as Drift when it lists the asset, otherwise the largest open interest). Its price, index, funding rate, open interest and 24h volume all come from that one row, so the basis compares two numbers taken at the same instant, and funding is annualized with the venue's own interval (1 h or 8 h).
+
+* **Volatility (`/coins/{id}/market_chart`):** 30 days of daily closes give each asset's daily volatility, refreshed once a day.
 
 * **Dynamic Asset Resolution (`/coins/{id}`):** Automatically resolves ticker symbols and Solana token contract addresses (`platforms.solana`) with zero hardcoded mints.
 
 * **Graceful Fallback:** If `API_KEY` is left empty in `dev/conf.py`, `[zerø]` falls back to the public REST API (`public · rest`) out of the box.
 
+## Risk Model
+
+A drop of d% reaches d · lev / 100 of leveraged longs, assumed to be 35% of open interest. Selling Q moves price by the square-root impact law, σ · √(Q / 24h perp volume). The cascade is solved exactly in `0.c` (a quadratic in √d): no loops, no round limit. `RISK` (0–100) = basis (max 25) + funding (max 25) + cascade (max 50). An asset with no perpetual on CoinGecko shows `no perpetual` instead of a risk score.
+
+The `core ns/op` in the header is measured once at startup: the median of 9 runs with inputs that change on every call, compiled without `-ffast-math`.
+
 ## How Solana is Used
 
-* **On-Chain Solana Liquidity (`/onchain/networks/solana/...`):** Queries live Solana DEX pool reserves (`reserve_in_usd`) for each tracked asset via CoinGecko's on-chain Solana endpoints.
+* **On-Chain Solana Liquidity (`/onchain/networks/solana/tokens/{mint}/pools`):** For each asset with a Solana mint (native SOL as wrapped SOL), its share of the reserves of its top 10 Solana DEX pools (`SOL DEX` column). Assets without a Solana mint show `—`.
 
-* **Cascade Depth Modeling:** Combines live Solana DEX TVL with open interest and leverage inside `0.c` to simulate multi-round liquidation cascades and price impact under configurable spot shocks.
+* **Solana Perp Venues:** When Drift or Jupiter list an asset on CoinGecko, `[zerø]` evaluates the risk on that Solana venue first.
 
 * **Per-Asset Time-Series Logging:** Streams flat `.jsonl` risk records into `data/coins/<COIN>.jsonl` for downstream quantitative backtesting.
 

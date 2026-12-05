@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import ctypes
 import json
+import math
 import os
 import subprocess
 import sys
@@ -9,7 +10,13 @@ import time
 import urllib.request
 
 sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 from dev import conf
+
+
+def here(p):
+    return os.path.join(HERE, p)
 
 
 # --- 1. C Core Loader ---
@@ -26,20 +33,21 @@ class Risk(ctypes.Structure):
 
 def load_core():
     ext = "dylib" if sys.platform == "darwin" else "so"
-    src = os.path.abspath("0.c")
-    bin_path = os.path.abspath(f"dev/0.{ext}")
+    src = here("0.c")
+    bin_path = here(f"dev/0.{ext}")
 
     if not os.path.exists(bin_path) or os.path.getmtime(src) > os.path.getmtime(bin_path):
         flag = "-dynamiclib" if sys.platform == "darwin" else "-shared"
         subprocess.run(
-            ["gcc", "-O3", "-march=native", "-ffast-math", "-fPIC", flag, "-o", bin_path, src, "-lm"],
+            ["gcc", "-O3", "-march=native", "-fPIC", flag, "-o", bin_path, src, "-lm"],
             check=True,
         )
 
     lib = ctypes.CDLL(bin_path)
-    lib.eval.argtypes = [ctypes.c_double] * 7 + [ctypes.POINTER(Risk)]
+    lib.eval.argtypes = [ctypes.c_double] * 9 + [ctypes.POINTER(Risk)]
     lib.bench.argtypes = [ctypes.c_int]
     lib.bench.restype = ctypes.c_double
+    lib.ns = lib.bench(200_000)  # median ns/op, measured once: the core does not change while running
     return lib
 
 
@@ -60,8 +68,20 @@ def http_get(url):
         return json.loads(resp.read().decode())
 
 
+def volatility(cid):
+    """Daily volatility %, from the last 30 daily closes on CoinGecko."""
+    base, _ = api_bases()
+    px = [p for _, p in http_get(conf.ENDPOINTS["chart"].format(base=base, id=cid)).get("prices", []) if p]
+    r = [math.log(b / a) for a, b in zip(px, px[1:])]
+    if len(r) < 10:
+        return 0.0
+    m = sum(r) / len(r)
+    return 100.0 * math.sqrt(sum((x - m) ** 2 for x in r) / (len(r) - 1))
+
+
 def resolve_meta(coin_ids):
-    meta = json.load(open(conf.META_CACHE)) if os.path.exists(conf.META_CACHE) else {}
+    cache = here(conf.META_CACHE)
+    meta = json.load(open(cache)) if os.path.exists(cache) else {}
     base, _ = api_bases()
     changed = False
 
@@ -73,9 +93,15 @@ def resolve_meta(coin_ids):
                 "mint": (data.get("platforms") or {}).get("solana") or "",
             }
             changed = True
+        if cid == "solana" and not meta[cid]["mint"]:
+            meta[cid]["mint"] = conf.WSOL
+            changed = True
+        if time.time() - meta[cid].get("sigma_ts", 0) > 86400:
+            meta[cid]["sigma"], meta[cid]["sigma_ts"] = volatility(cid), int(time.time())
+            changed = True
 
     if changed:
-        with open(conf.META_CACHE, "w") as f:
+        with open(cache, "w") as f:
             json.dump(meta, f)
 
     return {cid: meta[cid] for cid in coin_ids}
@@ -89,42 +115,44 @@ def fetch_market_state(coin_ids):
     spot_data = http_get(conf.ENDPOINTS["price"].format(base=base, ids=",".join(coin_ids)))
     derivs = http_get(conf.ENDPOINTS["derivs"].format(base=base))
 
+    # Per ticker: a Solana venue if one lists it, otherwise the largest open interest.
+    # Price, index, funding, OI and volume all come from that one row.
     perps = {}
     for d in derivs:
         idx = (d.get("index_id") or "").upper()
-        if idx not in syms:
+        if idx not in syms or d.get("contract_type") != "perpetual" or num(d.get("index")) <= 0:
             continue
         mkt = (d.get("market") or "").lower()
-        is_solana_dex = "drift" in mkt or "jupiter" in mkt
-        if is_solana_dex or (idx not in perps and float(d.get("open_interest") or 0) > 0):
-            perps[idx] = d
+        rank = (any(v in mkt for v in conf.SOLANA_VENUES), num(d.get("open_interest")))
+        if idx not in perps or rank > perps[idx][0]:
+            perps[idx] = (rank, d)
 
     state = {}
     for cid, info in meta.items():
         sym, mint = info["sym"], info["mint"]
-        spot = float(spot_data.get(cid, {}).get("usd", 0.0))
-        vol24 = float(spot_data.get(cid, {}).get("usd_24h_vol", 1e8))
-        p = perps.get(sym, {})
+        p = perps.get(sym, (None, None))[1]
 
-        try:
-            url = (
-                conf.ENDPOINTS["pools"].format(onchain=onchain, mint=mint)
-                if mint
-                else conf.ENDPOINTS["search"].format(onchain=onchain, query=sym)
-            )
-            pools = http_get(url).get("data", [])
-            tvl = sum(float(x.get("attributes", {}).get("reserve_in_usd") or 0.0) for x in pools[:10])
-        except Exception:
-            tvl = 0.0
+        tvl = None
+        if mint:
+            try:
+                pools = http_get(conf.ENDPOINTS["pools"].format(onchain=onchain, mint=mint)).get("data", [])
+                # a pool's reserve counts both sides; the token's own share is half
+                tvl = sum(num(x.get("attributes", {}).get("reserve_in_usd")) for x in pools[:10]) / 2
+            except Exception:
+                tvl = None
 
+        mkt = (p or {}).get("market") or ""
         state[cid] = {
             "mkt": f"{sym}-PERP",
-            "venue": (p.get("market") or "spot").split()[0][:8],
-            "spot": spot,
-            "perp": float(p.get("price") or spot),
-            "rate": float(p.get("funding_rate") or 0.0) / 100.0,
-            "oi": float(p.get("open_interest") or vol24 * 0.05),
-            "depth": max(tvl * 0.15, vol24 * 0.004, 500_000.0),
+            "venue": mkt.split()[0][:8] if p else "—",
+            "spot": num(spot_data.get(cid, {}).get("usd")) or None,
+            "perp": num(p.get("price")) if p else None,
+            "index": num(p.get("index")) if p else 0.0,
+            "rate": num(p.get("funding_rate")) / 100.0 if p else 0.0,
+            "hours": 1.0 if any(h in mkt.lower() for h in conf.HOURLY) else 8.0,
+            "oi": num(p.get("open_interest")) if p else 0.0,
+            "vol": num(p.get("volume_24h")) if p else 0.0,
+            "sigma": info.get("sigma", 0.0),
             "tvl": tvl,
         }
 
@@ -133,7 +161,16 @@ def fetch_market_state(coin_ids):
 
 # --- 3. Evaluation, Logging & Terminal UI ---
 
+def num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def fmt_usd(val):
+    if val is None:
+        return "—"
     if val >= 1e9:
         return f"${val / 1e9:.1f}B"
     if val >= 1e6:
@@ -142,33 +179,41 @@ def fmt_usd(val):
 
 
 def render(lib, state, mode, shock, lev, as_json, inplace, log_dir, only_cid=None):
-    ns = (lib.bench(100_000) / 100_000) * 1000.0
+    ns = lib.ns
     ts = int(time.time())
     rows = {}
 
     for m in state.values():
         r = Risk()
-        lib.eval(m["spot"], m["perp"], m["rate"], m["oi"], m["depth"], lev, shock, ctypes.byref(r))
+        if m["perp"] is not None and m["vol"] > 0 and m["sigma"] > 0:
+            lib.eval(m["index"], m["perp"], m["rate"], m["hours"], m["oi"], m["vol"],
+                     m["sigma"], lev, shock, ctypes.byref(r))
+        else:
+            r = None  # no perpetual (or no volume) on CoinGecko: no risk shown rather than an invented one
         rows[m["mkt"]] = {
             "venue": m["venue"],
-            "spot": round(m["spot"], 2),
-            "perp": round(m["perp"], 2),
-            "sol_dex_tvl": round(m["tvl"]),
+            "spot": round(m["spot"], 2) if m["spot"] else None,
+            "perp": round(m["perp"], 2) if m["perp"] is not None else None,
+            "sol_dex_tvl": round(m["tvl"]) if m["tvl"] is not None else None,
+        }
+        if r is None:
+            continue
+        rows[m["mkt"]].update({
             "basis_bps": round(r.basis, 2),
             "funding_yr": round(r.funding, 2),
             "drop_pct": round(r.drop, 2),
             "liq_m": round(r.liq / 1e6, 2),
             "score": round(r.score, 1),
-        }
+        })
 
     if log_dir:
-        os.makedirs(log_dir, exist_ok=True)
+        os.makedirs(here(log_dir), exist_ok=True)
         targets = [only_cid] if only_cid else state.keys()
         for cid in targets:
             mkt = state[cid]["mkt"]
             coin = mkt.split("-")[0]
             rec = {"ts": ts, "mode": mode, "shock": shock, "lev": lev, **rows[mkt]}
-            with open(os.path.join(log_dir, f"{coin}.jsonl"), "a", encoding="utf-8") as f:
+            with open(here(os.path.join(log_dir, f"{coin}.jsonl")), "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
     if as_json:
@@ -195,17 +240,21 @@ def render(lib, state, mode, shock, lev, as_json, inplace, log_dir, only_cid=Non
     ]
 
     for sym, m in rows.items():
+        spot = f"{m['spot']:,.2f}" if m["spot"] else "—"
+        left = f"{sym:<9}  {m['venue']:<8}  {spot:>10}  "
+        if "score" not in m:
+            lines.append(left + f"{'—':>10}  {fmt_usd(m['sol_dex_tvl']):>8}  {dim}no perpetual on CoinGecko{rst}{clr}")
+            continue
         sc = m["score"]
         col = ("\033[31m" if sc >= 70 else "\033[33m" if sc >= 40 else "\033[32m") if tty else ""
         lines.append(
-            f"{sym:<9}  {m['venue']:<8}  {m['spot']:>10,.2f}  {m['perp']:>10,.2f}  "
+            left + f"{m['perp']:>10,.2f}  "
             f"{fmt_usd(m['sol_dex_tvl']):>8}  {m['basis_bps']:>7.1f}bp  "
             f"{m['funding_yr']:>7.1f}%  {-m['drop_pct']:>7.2f}%  {col}{sc:>5.1f}{rst}{clr}"
         )
 
     foot = "data: CoinGecko API (spot, derivatives, solana on-chain pools)"
     if log_dir:
-        os.makedirs(log_dir, exist_ok=True)
         foot += f" · log: {log_dir}/*.jsonl"
     lines += [clr, f"{dim}{foot}{rst}{clr}", clr]
 
@@ -227,23 +276,30 @@ async def run_ws(lib, coin_ids, shock, lev, as_json, inplace, log_dir):
     url = f"{conf.CG_PRO_WS}?x_cg_pro_api_key={conf.API_KEY}"
     channel = json.dumps({"channel": "CGSimplePrice"})
 
-    async with websockets.connect(url) as ws:
-        await ws.send(json.dumps({"command": "subscribe", "identifier": channel}))
-        await ws.send(json.dumps({
-            "command": "message",
-            "identifier": channel,
-            "data": json.dumps({"coin_id": coin_ids, "action": "set_tokens"}),
-        }))
+    while True:  # reconnect after any drop (CoinGecko restarts sockets on deploys)
+        try:
+            async with websockets.connect(url, open_timeout=10) as ws:
+                await ws.send(json.dumps({"command": "subscribe", "identifier": channel}))
 
-        async for raw in ws:
-            msg = json.loads(raw)
-            if msg.get("c") == "C1" and msg.get("i") in state and msg.get("p"):
-                cid = msg["i"]
-                state[cid]["spot"] = float(msg["p"])
-                if time.time() - last_rest >= 30:
-                    state = await asyncio.to_thread(fetch_market_state, coin_ids)
-                    last_rest = time.time()
-                render(lib, state, "pro · ws-live", shock, lev, as_json, inplace, log_dir, only_cid=cid)
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    if msg.get("type") == "confirm_subscription":  # tokens only after the channel is confirmed
+                        await ws.send(json.dumps({
+                            "command": "message",
+                            "identifier": channel,
+                            "data": json.dumps({"coin_id": coin_ids, "vs_currencies": ["usd"], "action": "set_tokens"}),
+                        }))
+                        continue
+                    tick = msg.get("message", msg)  # prices arrive wrapped in "message"
+                    if isinstance(tick, dict) and tick.get("c") == "C1" and tick.get("i") in state and tick.get("p"):
+                        cid = tick["i"]
+                        state[cid]["spot"] = float(tick["p"])
+                        if time.time() - last_rest >= 30:
+                            state = await asyncio.to_thread(fetch_market_state, coin_ids)
+                            last_rest = time.time()
+                        render(lib, state, "pro · ws-live", shock, lev, as_json, inplace, log_dir, only_cid=cid)
+        except (OSError, asyncio.TimeoutError, websockets.ConnectionClosed, websockets.InvalidStatus):
+            await asyncio.sleep(2)
 
 
 def run_rest(lib, coin_ids, shock, lev, as_json, inplace, log_dir, once):

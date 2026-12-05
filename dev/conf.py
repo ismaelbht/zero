@@ -23,12 +23,20 @@ GT_PUB_REST  = "https://api.geckoterminal.com/api/v2"
 CG_PRO_WS    = "wss://stream.coingecko.com/v1"
 
 ENDPOINTS = {
-    "price":  "{base}/simple/price?ids={ids}&vs_currencies=usd&include_24hr_vol=true",
+    "price":  "{base}/simple/price?ids={ids}&vs_currencies=usd",
     "derivs": "{base}/derivatives",
     "meta":   "{base}/coins/{id}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false",
     "pools":  "{onchain}/networks/solana/tokens/{mint}/pools?page=1",
-    "search": "{onchain}/search/pools?query={query}&network=solana&page=1",
+    "chart":  "{base}/coins/{id}/market_chart?vs_currency=usd&days=30&interval=daily",
 }
+
+# --- Venues & Solana ---
+# Venues that pay funding every hour (the rest pay every 8 h).
+HOURLY = ("hyperliquid", "dydx", "drift", "jupiter", "aevo", "vertex", "paradex", "bluefin")
+# Solana perp venues: preferred when they list the asset.
+SOLANA_VENUES = ("drift", "jupiter")
+# Native SOL has no Solana platform entry; its pools trade wrapped SOL.
+WSOL = "So11111111111111111111111111111111111111112"
 
 # --- Local Storage ---
 LOG_DIR    = "data/coins"
