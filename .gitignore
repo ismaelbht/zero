@@ -1,6 +1,7 @@
 dev/0.so
 dev/0.dylib
 dev/.meta.json
+dev/.vol.json
 data/
 .env
 __pycache__/
