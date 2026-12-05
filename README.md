@@ -1,8 +1,9 @@
+
 # [zerø]
 
 Real-time liquidation cascade & perpetuals risk engine for Solana, powered by a native C core (~28–45 ns/op) and **CoinGecko API**.
 
-![zerø live](screenshots/live.png)
+![zerø live](dev/screenshots/live.png)
 
 ## Architecture
 
@@ -22,7 +23,7 @@ Real-time liquidation cascade & perpetuals risk engine for Solana, powered by a 
 Requires `python3` and `gcc` (or `clang`).
 
 ```bash
-git clone [https://github.com/](https://github.com/)<YOUR_USER>/zero.git
+git clone [https://github.com/ismaelbht/zero.git](https://github.com/ismaelbht/zero.git)
 cd zero
 
 # Run immediately on the free public API (REST fallback, zero dependencies)
