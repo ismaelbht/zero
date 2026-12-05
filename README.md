@@ -4,7 +4,7 @@ If the market breaks, how much do your positions lose, and can you still get out
 
 *A terminal tool on purpose: no dashboard, just the numbers.*
 
-**Demo video:** https://youtu.be/YN0xMzKVDpA
+**Demo video:** https://youtu.be/eOqUJ_jeUyE
 
 ![zerø scenario](dev/screenshots/scenario.gif)
 
