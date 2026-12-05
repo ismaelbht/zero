@@ -20,6 +20,30 @@ def here(p):
     return os.path.join(HERE, p)
 
 
+def load_key():
+    """Key from dev/conf.py; if empty, from CG_API_KEY in the environment or in a .env file."""
+    if conf.API_KEY:
+        return
+    try:
+        with open(here(".env")) as f:
+            for line in f:
+                k, _, v = line.partition("=")
+                if k.strip() == "CG_API_KEY" and v.strip():
+                    os.environ.setdefault("CG_API_KEY", v.strip().strip("\"'"))
+    except OSError:
+        pass
+    conf.API_KEY = os.getenv("CG_API_KEY", "")
+
+
+load_key()
+
+
+def note(msg):
+    """Progress on stderr, so it never mixes with --json output."""
+    sys.stderr.write(f"[zerø] {msg}\n")
+    sys.stderr.flush()
+
+
 # --- 1. C Core Loader ---
 
 class Risk(ctypes.Structure):
@@ -73,7 +97,9 @@ def http_get(url):
             if e.code != 429 or attempt == 3:
                 raise
             # rate limited: wait as CoinGecko asks (Retry-After), else back off 5, 10, 20 s
-            time.sleep(min(int(e.headers.get("Retry-After") or 0) or 5 * 2 ** attempt, 60))
+            wait = min(int(e.headers.get("Retry-After") or 0) or 5 * 2 ** attempt, 60)
+            note(f"CoinGecko rate limit{'' if conf.API_KEY else ' (keyless API)'}: retrying in {wait} s")
+            time.sleep(wait)
 
 
 def volatility(cid):
@@ -371,6 +397,8 @@ async def run_ws(lib, coin_ids, shock, lev, as_json, inplace, log_dir):
 def run_rest(lib, coin_ids, shock, lev, as_json, inplace, log_dir, once):
     wait = 5 if conf.API_KEY else 30
     mode = "pro · rest" if conf.API_KEY else "public · rest"
+    note("loading CoinGecko data" + ("" if conf.API_KEY else
+         " (keyless API, ~10-30 calls/min: the first run is the slowest, later runs use the cache)"))
 
     while True:
         try:

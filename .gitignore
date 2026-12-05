@@ -2,5 +2,6 @@ dev/0.so
 dev/0.dylib
 dev/.meta.json
 data/
+.env
 __pycache__/
 .DS_Store

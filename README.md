@@ -10,6 +10,7 @@ Real-time liquidation cascade & perpetuals risk engine for crypto and Solana tok
 [zerø]
 ├── 0.c            # Native C risk & liquidation cascade core (compiled on first run)
 ├── 0.py           # CoinGecko REST & WebSocket, terminal UI & JSONL logger
+├── .env.example   # CG_API_KEY template (copy to .env, never committed)
 ├── dev/
 │   └── conf.py    # API key, tracked assets, defaults & endpoints
 └── data/
@@ -28,6 +29,8 @@ cd zero
 python3 0.py
 ```
 
+Without a key, the first run is the slowest: the keyless API allows ~10-30 calls a minute, so `[zerø]` waits whenever CoinGecko asks it to and says so. Symbols, mints and volatility are cached, so later runs are quicker.
+
 ### Enable Real-Time WebSocket (CoinGecko Analyst / Pro)
 
 1. Install `websockets`:
@@ -36,11 +39,19 @@ python3 0.py
 pip install websockets
 ```
 
-2. Paste your CoinGecko Pro/Analyst key into `dev/conf.py`:
+2. Add your CoinGecko Pro/Analyst key, either way:
+
+```bash
+cp .env.example .env    # then set CG_API_KEY=your_key in .env
+```
+
+or paste it into `dev/conf.py`:
 
 ```python
 API_KEY = "your_coingecko_pro_api_key"
 ```
+
+Never commit a real key: `.env` is in `.gitignore`.
 
 3. Run `python3 0.py` and `[zerø]` switches to `pro · ws-live` on its own.
 
@@ -105,6 +116,10 @@ The `core ns/op` in the header is measured once at startup: the median of 9 runs
 * **Solana Tokens Without a Perp:** JUP, BONK and other Solana tokens still show their Solana depth and volume, so you can size a position before you trade it.
 
 * **Per-Asset Time-Series Logging:** Streams flat `.jsonl` risk records into `data/coins/<COIN>.jsonl` for downstream quantitative backtesting.
+
+## Built During the Hackathon
+
+`[zerø]` was started on 4 Dec 2026, inside the hackathon window, and everything in this repo was built from then on: the C risk core, the CoinGecko REST and WebSocket integration, the Solana DEX depth, keyless and Pro modes, and the terminal UI.
 
 ## Screenshots
 
